@@ -1,0 +1,69 @@
+// ESP_sender_with_RTT.ino
+#include <Arduino.h>
+
+const uint8_t H1 = 0xAA;
+const uint8_t H2 = 0x55;
+const uint8_t ACK = 0x06;
+const uint8_t NACK = 0x15;
+const int PAYLOAD_LEN = 100;
+
+int8_t payload[PAYLOAD_LEN];
+
+void sendPacket() {
+  uint8_t sum = PAYLOAD_LEN;
+  Serial.write(H1);
+  Serial.write(H2);
+  Serial.write((uint8_t)PAYLOAD_LEN);
+  for (int i = 0; i < PAYLOAD_LEN; ++i) {
+    Serial.write((uint8_t)payload[i]);
+    sum += (uint8_t)payload[i];
+  }
+  Serial.write(sum & 0xFF);
+}
+
+void setup() {
+  Serial.begin(38400);
+  randomSeed(analogRead(A0));
+  Serial.println("ESP 发送端准备就绪（38400）");
+}
+
+void loop() {
+  // 生成 100 个 int8 随机数据（示例范围 -50..49）
+  for (int i = 0; i < PAYLOAD_LEN; ++i) payload[i] = (int8_t)random(-50, 50);
+
+  // 发送并等待 ACK，测 RTT
+  unsigned long t0 = 0;
+  bool gotAck = false;
+  // 先清串口缓存（避免旧数据干扰）
+  while (Serial.available()) Serial.read();
+
+  t0 = millis();
+  sendPacket();
+
+  unsigned long startWait = millis();
+  while (millis() - startWait < 1000) { // 最长等 1000 ms
+    if (Serial.available()) {
+      int b = Serial.read();
+      if (b == ACK) {
+        unsigned long rtt = millis() - t0;
+        gotAck = true;
+        // 发送 RTT 文本到串口（UNO 的 SoftwareSerial 能接收到并转发到电脑）
+        Serial.print("RTT(ms):");
+        Serial.println(rtt);
+        Serial.println("包发送并收到 ACK，等待下一包...");
+        break;
+      } else if (b == NACK) {
+        Serial.println("UNO 返回 NACK（校验失败）");
+        break;
+      } else {
+        // 如果收到非 ACK/NACK 的文本或其它数据，忽略（可能是 debug 信息）
+      }
+    }
+  }
+
+  if (!gotAck) {
+    Serial.println("⚠️ 未收到 ACK（超时）");
+  }
+
+  delay(1000); // 每秒发送一包，需更快可缩短
+}

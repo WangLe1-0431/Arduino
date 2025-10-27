@@ -1,0 +1,73 @@
+// UNO_receiver_with_forward_debug.ino
+#include <SoftwareSerial.h>
+SoftwareSerial esp(2, 3); // RX=2 (接 ESP TX)，TX=3 (接 ESP RX)
+
+const uint8_t H1 = 0xAA;
+const uint8_t H2 = 0x55;
+const uint8_t ACK = 0x06;
+const uint8_t NACK = 0x15;
+const int PAYLOAD_LEN = 100;
+
+int readByteFromSoft(unsigned long tmo) {
+  unsigned long t0 = millis();
+  while (millis() - t0 < tmo) {
+    if (esp.available()) return esp.read();
+  }
+  return -1;
+}
+
+void setup() {
+  Serial.begin(115200); // 电脑用串口输出
+  esp.begin(38400);     // 与 ESP 通信
+  Serial.println("UNO 接收端已启动（软串口 38400），等待数据包...");
+  pinMode(13, OUTPUT);
+}
+
+void loop() {
+  int b = readByteFromSoft(1000);
+  if (b != H1) return;
+  b = readByteFromSoft(200);
+  if (b != H2) return;
+
+  int len = readByteFromSoft(200);
+  if (len < 0) { esp.write(NACK); return; }
+  if (len != PAYLOAD_LEN) { esp.write(NACK); Serial.println("❌ 数据长度错误"); return; }
+
+  int8_t payload[PAYLOAD_LEN];
+  uint8_t sum = (uint8_t)len;
+  for (int i = 0; i < PAYLOAD_LEN; ++i) {
+    int vb = readByteFromSoft(200);
+    if (vb < 0) { esp.write(NACK); Serial.println("⚠️ 数据接收超时"); return; }
+    payload[i] = (int8_t)vb;
+    sum += (uint8_t)vb;
+  }
+
+  int chk = readByteFromSoft(200);
+  if (chk < 0) { esp.write(NACK); Serial.println("⚠️ 校验字节超时"); return; }
+
+  if ((uint8_t)(sum & 0xFF) != (uint8_t)chk) {
+    esp.write(NACK);
+    Serial.println("❌ 校验失败，丢弃该包");
+    return;
+  }
+
+  // 成功接收
+  esp.write(ACK);
+  digitalWrite(13, HIGH); delay(20); digitalWrite(13, LOW);
+  Serial.println("✅ 成功接收一包数据！");
+  Serial.print("接收到的数据数量："); Serial.println(PAYLOAD_LEN);
+  Serial.print("前 10 个数据：");
+  for (int i = 0; i < 10; ++i) {
+    Serial.print(payload[i]); Serial.print(' ');
+  }
+  Serial.println();
+
+  // —— 额外：读取 ESP 可能紧随发送的 RTT 文本并转发到电脑（最多等待 300 ms）
+  unsigned long t0 = millis();
+  while (millis() - t0 < 300) {
+    while (esp.available()) {
+      char c = (char)esp.read();
+      Serial.write(c); // 直接转发给电脑，ESP 发的 "RTT(ms):123" 会显示出来
+    }
+  }
+}
